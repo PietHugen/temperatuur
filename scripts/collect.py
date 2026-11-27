@@ -149,16 +149,18 @@ async def knmi(s: Store, c):
     r.raise_for_status()
     locs = C.parse_edr_locations(r.json())
     now = datetime.now(timezone.utc)
+    with_data = 0
     for sid, name, lat, lon, d in locs:
-        key = s.station("knmi", sid, f"KNMI {name}", lat, lon, d, True)
-        hours = 2 if s.has_history(key) else 48
+        hours = 2 if s.has_history(f"knmi:{sid}") else 48
         start = (now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        r = await c.get(f"{base}/locations/{sid}", headers=hdr,
-                        params={"datetime": f"{start}/{now:%Y-%m-%dT%H:%M:%SZ}", "parameter-name": "ta,rh"})
-        r.raise_for_status()
-        for ts, t, h in C.parse_covjson(r.json()):
+        rows = await C.fetch_edr_station(c, base, hdr, sid, start, f"{now:%Y-%m-%dT%H:%M:%SZ}")
+        if not rows:  # listed by KNMI, but no temperature data (e.g. Soesterberg)
+            continue
+        with_data += 1
+        key = s.station("knmi", sid, f"KNMI {name}", lat, lon, d, True)
+        for ts, t, h in rows:
             s.add(key, ts, t, h)
-    return f"{len(locs)} KNMI-stations binnen {config.KNMI_RADIUS_KM:g} km"
+    return f"{with_data} KNMI-stations binnen {config.KNMI_RADIUS_KM:g} km"
 
 
 async def forecast(s: Store, c):

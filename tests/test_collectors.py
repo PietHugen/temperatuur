@@ -65,6 +65,8 @@ def handler(req: httpx.Request):
     if u.startswith("https://api.dataplatform.knmi.nl/edr/v1/") and u.split("?")[0].endswith("/locations"):
         assert req.headers["Authorization"] == "test-key"
         return httpx.Response(200, json={"type": "FeatureCollection", "features": [
+            # Soesterberg is listed, but has no ta/rh data: KNMI answers 404 for it (handler fallthrough)
+            {"type": "Feature", "id": "0-20000-0-06265", "geometry": {"type": "Point", "coordinates": [5.276, 52.127]}, "properties": {"name": "Soesterberg"}},
             {"type": "Feature", "id": "0-20000-0-06260", "geometry": {"type": "Point", "coordinates": [5.18, 52.10]}, "properties": {"name": "De Bilt"}},
             {"type": "Feature", "id": "0-20000-0-06348", "geometry": {"type": "Point", "coordinates": [4.926, 51.97]}, "properties": {"name": "Cabauw"}}]})
     if "/locations/0-20000-0-06260" in u:
@@ -96,6 +98,7 @@ def test_all():
     assert ("wow", "a6") not in ids            # outside radius
     assert ("sensorcommunity", "333") not in ids  # indoor
     assert ("knmi", "0-20000-0-06260") in ids and ("knmi", "0-20000-0-06348") not in ids
+    assert ("knmi", "0-20000-0-06265") not in ids  # listed, but no data (404)
 
     from fastapi.testclient import TestClient
     from app.main import app
@@ -105,6 +108,27 @@ def test_all():
     assert len(d["series"]["wow:a1"]) > 100      # backfilled history
     assert len(d["forecast"]) > 30
     print("OK", {s["source"]: s["message"] for s in st.values()})
+
+
+def test_static_knmi_skips_station_without_data(tmp_path, monkeypatch):
+    """scripts/collect.py (GitHub Actions): a 404 for one KNMI station must not abort the source."""
+    import importlib.util
+    monkeypatch.setenv("OUT_DIR", str(tmp_path))
+    spec = importlib.util.spec_from_file_location(
+        "collect_script", os.path.join(os.path.dirname(__file__), "..", "scripts", "collect.py"))
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+
+    async def go():
+        s = script.Store()
+        async with collectors.client() as c:
+            msg = await script.knmi(s, c)
+        return s, msg
+    s, msg = asyncio.run(go())
+    assert "knmi:0-20000-0-06260" in s.stations
+    assert "knmi:0-20000-0-06265" not in s.stations
+    assert any("knmi:0-20000-0-06260" in day for day in s.days.values())
+    assert msg.startswith("1 ")
 
 
 if __name__ == "__main__":

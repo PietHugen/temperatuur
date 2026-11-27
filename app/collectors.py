@@ -232,6 +232,17 @@ def parse_covjson(data):
     return rows
 
 
+async def fetch_edr_station(c, base, hdr, sid, start, end):
+    """Readings (ts, ta, rh) for one KNMI station, or [] when KNMI lists the station but has
+    no ta/rh data for the window (it answers 404 then, e.g. Soesterberg 06265)."""
+    r = await c.get(f"{base}/locations/{sid}", headers=hdr,
+                    params={"datetime": f"{start}/{end}", "parameter-name": "ta,rh"})
+    if r.status_code == 404:
+        return []
+    r.raise_for_status()
+    return [row for row in parse_covjson(r.json()) if row[0]]
+
+
 async def collect_knmi():
     global _knmi_stations
     if not config.KNMI_EDR_API_KEY:
@@ -244,20 +255,17 @@ async def collect_knmi():
             r.raise_for_status()
             _knmi_stations = parse_edr_locations(r.json())
         now = datetime.now(timezone.utc)
-        n = 0
+        n = with_data = 0
         for sid, name, lat, lon, d in _knmi_stations:
-            db.upsert_station("knmi", sid, f"KNMI {name}", lat, lon, d, True)
             hours = 2 if db.has_history("knmi", sid, int(time.time()) - 6 * 3600) else 48
             start = (now - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
-            end = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-            r = await c.get(
-                f"{base}/locations/{sid}", headers=hdr,
-                params={"datetime": f"{start}/{end}", "parameter-name": "ta,rh"},
-            )
-            r.raise_for_status()
-            rows = parse_covjson(r.json())
-            n += db.insert_readings(("knmi", sid, ts, t, h, None) for ts, t, h in rows if ts)
-    return n, f"{len(_knmi_stations)} KNMI stations within {config.KNMI_RADIUS_KM:g} km"
+            rows = await fetch_edr_station(c, base, hdr, sid, start, now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            if not rows:
+                continue
+            with_data += 1
+            db.upsert_station("knmi", sid, f"KNMI {name}", lat, lon, d, True)
+            n += db.insert_readings(("knmi", sid, ts, t, h, None) for ts, t, h in rows)
+    return n, f"{with_data} KNMI stations within {config.KNMI_RADIUS_KM:g} km"
 
 
 # ---------------------------------------------------------------- Forecast
