@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: Secret
+metadata: {name: ijsweer}
+stringData:
+  KNMI_EDR_API_KEY: ""   # gratis key via developer.dataplatform.knmi.nl (EDR API)
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: ijsweer-data}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ijsweer, labels: {app: ijsweer}}
+spec:
+  replicas: 1                 # SQLite + pollers: houd dit op 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: ijsweer}}
+  template:
+    metadata: {labels: {app: ijsweer}}
+    spec:
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: app
+          image: ghcr.io/YOUR_ORG/ijsweer:latest
+          ports: [{containerPort: 8000, name: http}]
+          env:
+            - {name: CENTER_LAT, value: "52.0330"}
+            - {name: CENTER_LON, value: "5.3470"}
+            - {name: RADIUS_KM, value: "15"}
+          envFrom: [{secretRef: {name: ijsweer}}]
+          volumeMounts: [{name: data, mountPath: /data}]
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 15}
+          livenessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 30}
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      volumes: [{name: data, persistentVolumeClaim: {claimName: ijsweer-data}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ijsweer}
+spec:
+  selector: {app: ijsweer}
+  ports: [{port: 80, targetPort: http, name: http}]

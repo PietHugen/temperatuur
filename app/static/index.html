@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IJsweer Doorn</title>
+<link rel="stylesheet" href="/static/vendor/leaflet.css">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="title">
+    <h1>IJsweer <span id="place">Doorn</span></h1>
+    <div class="sub" id="subtitle">Gemiddelde luchttemperatuur van weerstations binnen <span id="radius">15</span> km</div>
+  </div>
+  <div class="kpis">
+    <div class="kpi main"><div class="lbl">Nu (gemiddeld)</div><div class="val" id="k-now">–</div><div class="note" id="k-n"></div></div>
+    <div class="kpi"><div class="lbl">Natte bol</div><div class="val sm" id="k-wb">–</div><div class="note">met verdamping</div></div>
+    <div class="kpi"><div class="lbl">Trend 1 uur</div><div class="val sm" id="k-trend">–</div><div class="note" id="k-range"></div></div>
+    <div class="kpi"><div class="lbl">Komende nacht (model)</div><div class="val sm" id="k-fc">–</div><div class="note" id="k-fcnote">KNMI Harmonie</div></div>
+  </div>
+</header>
+
+<section class="controls">
+  <div class="group">
+    <span class="glbl">Periode</span>
+    <select id="hours">
+      <option value="6">6 uur</option>
+      <option value="12">12 uur</option>
+      <option value="24" selected>24 uur</option>
+      <option value="48">48 uur</option>
+      <option value="168">7 dagen</option>
+    </select>
+  </div>
+  <div class="group" id="srcs">
+    <span class="glbl">Meetellen</span>
+    <label><input type="checkbox" value="wow" checked> WOW-NL</label>
+    <label><input type="checkbox" value="sensorcommunity" checked> Sensor.Community</label>
+    <label><input type="checkbox" value="knmi" checked> KNMI</label>
+  </div>
+  <div class="group"><label><input type="checkbox" id="showfc" checked> Verwachting tonen</label></div>
+  <div class="group updated" id="updated"></div>
+</section>
+
+<main>
+  <div class="card chartcard"><canvas id="chart"></canvas></div>
+  <div class="card mapcard"><div id="map"></div></div>
+  <div class="card tablecard">
+    <table id="tbl">
+      <thead><tr><th>Station</th><th>Bron</th><th>km</th><th>°C</th><th>RV</th><th>Tijd</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</main>
+
+<footer>
+  <div id="status"></div>
+  <p>Bronnen: <a href="https://wow.knmi.nl" target="_blank" rel="noopener">WOW-NL (KNMI/KMI)</a> ·
+  <a href="https://sensor.community" target="_blank" rel="noopener">Sensor.Community</a> ·
+  <a href="https://dataplatform.knmi.nl" target="_blank" rel="noopener">KNMI Data Platform</a> ·
+  verwachting <a href="https://open-meteo.com/en/docs/knmi-api" target="_blank" rel="noopener">Open-Meteo (KNMI Harmonie)</a>.
+  Burgerstations zijn niet gecontroleerd; het gemiddelde laat uitschieters (&gt;2,5 °C van de mediaan) weg.</p>
+</footer>
+
+<script src="/static/vendor/leaflet.js"></script>
+<script src="/static/vendor/chart.umd.js"></script>
+<script src="/static/vendor/chartjs-adapter-date-fns.bundle.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

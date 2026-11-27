@@ -1,0 +1,11 @@
+services:
+  ijsweer:
+    build: .
+    ports: ["8000:8000"]
+    volumes: ["./data:/data"]
+    environment:
+      # CENTER_LAT: "52.0330"     # zet op de exacte plek van de ijsbaan
+      # CENTER_LON: "5.3470"
+      RADIUS_KM: "15"
+      KNMI_EDR_API_KEY: ${KNMI_EDR_API_KEY:-}
+    restart: unless-stopped
