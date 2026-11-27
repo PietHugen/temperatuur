@@ -8,7 +8,9 @@ const MIN_TOL = 1.5;              // never reject readings closer than this to t
 const BIAS_LIMIT = 1.5;           // station whose typical deviation from the median exceeds this is excluded
 const IDW_MIN_KM = 1.5;           // inside this distance all stations weigh the same
 const REFRESH_MS = 2 * 60 * 1000;
-const STATIC = document.body.dataset.mode === "static";
+const DUP_KM = 0.5;               // official stations of different sources closer than this are the same station
+const BROWSER = typeof document !== "undefined";
+const STATIC = BROWSER && document.body.dataset.mode === "static";
 
 let D = null, Q = null, chart = null, map = null, layer = null, avgCircle = null;
 const picked = new Set();
@@ -48,11 +50,37 @@ function tempColor(t) {
   return `rgb(${stops[stops.length - 1][1]})`;
 }
 
+// ---------------------------------------------------------------- duplicates, nearest KNMI
+function distKm(a, b) {
+  const r = Math.PI / 180, dLat = (b.lat - a.lat) * r, dLon = (b.lon - a.lon) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+
+// WOW-NL also carries the official KNMI stations, so with a KNMI key De Bilt arrives twice.
+// Returns {duplicateKey: keptKey}; the copy from the source with the higher weight (KNMI) is kept.
+function markDuplicates(stations) {
+  const off = stations.filter((s) => s.official), dups = {};
+  for (const a of off) for (const b of off) {
+    if (a.source === b.source || distKm(a, b) > DUP_KM) continue;
+    const wa = SRC_WEIGHT[a.source] ?? 1, wb = SRC_WEIGHT[b.source] ?? 1;
+    if (wa < wb || (wa === wb && a.key > b.key)) dups[a.key] = b.key;
+  }
+  return dups;
+}
+
+// Closest official (KNMI) station, preferring one with a fresh reading.
+function nearestOfficial(stations, dups, now) {
+  const off = stations.filter((s) => s.official && !dups[s.key] && s.latest && s.latest.temp != null)
+    .sort((a, b) => a.dist_km - b.dist_km);
+  return off.find((s) => now - s.latest.ts < STALE_S) || off[0] || null;
+}
+
 // ---------------------------------------------------------------- quality control
 // Uses ALL stations (every source, whole map radius) as the reference, so one source cannot hide its own bias.
 function qualityControl() {
   const buckets = new Map();
-  for (const s of D.stations) for (const [b, t] of D.series[s.key] || []) {
+  for (const s of D.stations) if (!D.dups[s.key]) for (const [b, t] of D.series[s.key] || []) {
     if (!buckets.has(b)) buckets.set(b, []);
     buckets.get(b).push(t);
   }
@@ -73,7 +101,7 @@ function qualityControl() {
     flags[s.key] = f;
   }
   // reference for "now": latest reading of every fresh station
-  const fresh = D.stations.filter((s) => D.now - s.latest.ts < STALE_S && !flags[s.key].bad).map((s) => s.latest.temp);
+  const fresh = D.stations.filter((s) => D.now - s.latest.ts < STALE_S && !flags[s.key].bad && !D.dups[s.key]).map((s) => s.latest.temp);
   return { ref, flags, now: fresh.length ? centre(fresh) : null };
 }
 
@@ -84,6 +112,7 @@ function weightOf(s) {
 
 // why a station does / does not count; null = it counts
 function exclusion(s, src) {
+  if (D.dups[s.key]) return "dubbel (KNMI)";
   if (Q.flags[s.key].bad) return Q.flags[s.key].bad;
   if (!src.has(s.source)) return "bron uit";
   if (s.dist_km > avgRadius()) return "buiten straal";
@@ -132,12 +161,21 @@ function currentState() {
 }
 
 // ---------------------------------------------------------------- rendering
+// statuses that just mean "not counted", as opposed to rejected by quality control
+const NEUTRAL = ["bron uit", "buiten straal", "verouderd", "dubbel (KNMI)"];
+
 function renderKpis(avg, cur) {
   const { r } = cur, now = $("#k-now");
   now.textContent = r ? `${fmt(r.mean)}°` : "–";
   now.classList.toggle("frost", !!r && r.mean <= 0);
-  const excluded = Object.values(cur.status).filter((x) => x && !["bron uit", "buiten straal", "verouderd"].includes(x)).length;
+  const excluded = Object.values(cur.status).filter((x) => x && !NEUTRAL.includes(x)).length;
   $("#k-n").textContent = r ? `${r.n} stations binnen ${avgRadius()} km${excluded ? ` · ${excluded} afgekeurd` : ""}` : "geen actuele data";
+  const k = nearestOfficial(D.stations, D.dups, D.now), kv = $("#k-knmi");
+  kv.textContent = k ? `${fmt(k.latest.temp)}°` : "–";
+  kv.classList.toggle("frost", !!k && k.latest.temp <= 0);
+  $("#k-knmi-note").textContent = k
+    ? `${k.name.replace(/^KNMI /i, "")} · ${fmt(k.dist_km)} km · ${tfmt(k.latest.ts)}${D.now - k.latest.ts >= STALE_S ? " (verouderd)" : ""}`
+    : "geen KNMI-station";
   const wb = r ? wetBulb(r.mean, r.rh) : null;
   $("#k-wb").textContent = wb != null ? `${fmt(wb)}°` : "–";
   $("#k-range").textContent = r ? `spreiding ${fmt(r.min)} … ${fmt(r.max)}°` : "";
@@ -212,7 +250,7 @@ function initMap() {
 }
 
 function togglePick(key) { picked.has(key) ? picked.delete(key) : picked.add(key); render(); }
-window.togglePick = togglePick;
+if (BROWSER) window.togglePick = togglePick;
 
 function renderMapAndTable(cur) {
   avgCircle.setRadius(avgRadius() * 1000);
@@ -220,7 +258,7 @@ function renderMapAndTable(cur) {
   const rows = [];
   for (const s of [...D.stations].sort((a, b) => a.dist_km - b.dist_km)) {
     const why = cur.status[s.key], used = !why, stale = why === "verouderd";
-    const bad = why && !["bron uit", "buiten straal", "verouderd"].includes(why);
+    const bad = why && !NEUTRAL.includes(why);
     const share = cur.share[s.key];
     const m = L.circleMarker([s.lat, s.lon], {
       radius: s.source === "knmi" ? 9 : s.source === "wow" ? 7 : 5, weight: s.official ? 3 : bad ? 2 : 1,
@@ -286,6 +324,7 @@ async function load() {
   try {
     const hours = +$("#hours").value;
     D = await (STATIC ? loadStatic(hours) : loadServer(hours));
+    D.dups = markDuplicates(D.stations);
     Q = qualityControl();
     $("#place").textContent = D.center.name; $("#radius").textContent = D.radius_km;
     if (!map) initMap();
@@ -293,8 +332,10 @@ async function load() {
   } catch (e) { $("#updated").textContent = "Laden mislukt: " + e.message; }
 }
 
-$("#hours").addEventListener("change", load);
-for (const el of ["#showfc", "#avgr", "#idw"]) $(el).addEventListener("change", render);
-document.querySelectorAll("#srcs input").forEach((i) => i.addEventListener("change", render));
-load();
-setInterval(load, REFRESH_MS);
+if (BROWSER) {
+  $("#hours").addEventListener("change", load);
+  for (const el of ["#showfc", "#avgr", "#idw"]) $(el).addEventListener("change", render);
+  document.querySelectorAll("#srcs input").forEach((i) => i.addEventListener("change", render));
+  load();
+  setInterval(load, REFRESH_MS);
+} else module.exports = { markDuplicates, nearestOfficial, distKm };
