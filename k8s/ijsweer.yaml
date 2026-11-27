@@ -27,8 +27,8 @@ spec:
           image: ghcr.io/YOUR_ORG/ijsweer:latest
           ports: [{containerPort: 8000, name: http}]
           env:
-            - {name: CENTER_LAT, value: "52.0330"}
-            - {name: CENTER_LON, value: "5.3470"}
+            - {name: CENTER_LAT, value: "52.02568"}
+            - {name: CENTER_LON, value: "5.35019"}
             - {name: RADIUS_KM, value: "15"}
           envFrom: [{secretRef: {name: ijsweer}}]
           volumeMounts: [{name: data, mountPath: /data}]

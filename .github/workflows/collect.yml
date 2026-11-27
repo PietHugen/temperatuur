@@ -26,9 +26,9 @@ jobs:
       - name: Collect
         env:
           KNMI_EDR_API_KEY: ${{ secrets.KNMI_EDR_API_KEY }}
-          CENTER_LAT: ${{ vars.CENTER_LAT || '52.0330' }}
-          CENTER_LON: ${{ vars.CENTER_LON || '5.3470' }}
-          CENTER_NAME: ${{ vars.CENTER_NAME || 'Doorn' }}
+          CENTER_LAT: ${{ vars.CENTER_LAT || '52.02568' }}
+          CENTER_LON: ${{ vars.CENTER_LON || '5.35019' }}
+          CENTER_NAME: ${{ vars.CENTER_NAME || 'Doornsche IJsclub' }}
           RADIUS_KM: ${{ vars.RADIUS_KM || '15' }}
         run: python scripts/collect.py
       - name: Commit data

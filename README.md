@@ -14,7 +14,8 @@ je kunt spuiten op de ijsbaan.
 2. **Settings → Actions → General → Workflow permissions**: *Read and write permissions*.
 3. Optioneel **Settings → Secrets and variables → Actions**:
    - secret `KNMI_EDR_API_KEY` (gratis via developer.dataplatform.knmi.nl, EDR API) voor KNMI De Bilt;
-   - variables `CENTER_LAT`, `CENTER_LON`, `CENTER_NAME`, `RADIUS_KM` om het middelpunt op de ijsbaan te zetten.
+   - variables `CENTER_LAT`, `CENTER_LON`, `CENTER_NAME`, `RADIUS_KM` als je het middelpunt wilt verplaatsen
+     (standaard: Doornsche IJsclub, IJsbaanlaantje 1, 52.02568 N / 5.35019 O).
 4. **Actions → Temperatuur ophalen → Run workflow** voor de eerste run (vult meteen ~24 uur WOW-historie en 48 uur KNMI).
 
 Let op: GitHub-schedules zijn best-effort; runs kunnen bij drukte een paar minuten (soms langer) later lopen.
@@ -84,6 +85,17 @@ API: `GET /api/data?hours=24` geeft stations, reeksen (per 10 min), verwachting 
 
 `python -m tests.test_collectors` draait alle collectors tegen nagebootste API-antwoorden
 en controleert de API (geen netwerk nodig).
+
+## Kwaliteitscontrole en weging
+
+- Bij het ophalen: binnensensoren en onmogelijke waarden (< −35 of > 40 °C) gaan eruit.
+- Per 10 minuten: mediaan van alle stations tot 15 km; een meting verder dan max(1,5 °C; 3,5 × robuuste spreiding)
+  van de mediaan telt niet mee.
+- Per station afgekeurd bij: structurele afwijking > 1,5 °C t.o.v. de mediaan, > 30 % uitschieters, of 6 uur lang
+  dezelfde waarde (vastgelopen sensor).
+- Gemiddelde: alleen stations binnen de gekozen straal rond de ijsbaan (standaard 8 km), gewogen naar bron
+  (KNMI 1,5 · WOW 1 · Sensor.Community 0,5) en naar afstand (1/afstand², binnen 1,5 km gelijk).
+  De statuskolom toont per station of en hoe zwaar het meetelt.
 
 ## Kanttekeningen
 

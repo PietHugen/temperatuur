@@ -49,3 +49,5 @@ footer { color: var(--muted); font-size: 12px; padding: 0 20px 24px; }
   .mapcard { height: 360px; }
   .updated { margin-left: 0; }
 }
+details { margin-top: 8px; max-width: 900px; }
+summary { cursor: pointer; color: var(--text); }

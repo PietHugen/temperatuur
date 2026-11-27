@@ -1,27 +1,34 @@
 "use strict";
+// IJsweer Doorn — front-end shared by the server version (/api/data) and the GitHub Pages version (data/*.json).
 const SRC_LABEL = { wow: "WOW-NL", sensorcommunity: "Sensor.Community", knmi: "KNMI" };
-const OUTLIER_C = 2.5;          // drop readings further than this from the median
-const STALE_S = 45 * 60;        // a station's latest reading counts as "now" if newer than this
+// Source weights: official KNMI > WOW stations > cheap Sensor.Community sensors
+const SRC_WEIGHT = { knmi: 1.5, wow: 1, sensorcommunity: 0.5 };
+const STALE_S = 45 * 60;          // latest reading counts as "now" if newer than this
+const MIN_TOL = 1.5;              // never reject readings closer than this to the median (°C)
+const BIAS_LIMIT = 1.5;           // station whose typical deviation from the median exceeds this is excluded
+const IDW_MIN_KM = 1.5;           // inside this distance all stations weigh the same
 const REFRESH_MS = 2 * 60 * 1000;
+const STATIC = document.body.dataset.mode === "static";
 
-let D = null, chart = null, map = null, layer = null;
-const picked = new Set();       // station keys shown individually in the chart
+let D = null, Q = null, chart = null, map = null, layer = null, avgCircle = null;
+const picked = new Set();
 const PICK_COLORS = ["#ffb35c", "#c792ea", "#4cd187", "#ff6b8b", "#f7e463", "#5ce1e6", "#ff9f40", "#a3be8c"];
 
 const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const fmt = (v, d = 1) => (v == null || isNaN(v) ? "–" : v.toFixed(d).replace(".", ",").replace(/^-0,0$/, "0,0"));
+const sfmt = (v) => (v > 0 ? "+" : "") + fmt(v);
 const tfmt = (ts) => new Date(ts * 1000).toLocaleTimeString("nl-NL", { hour: "2-digit", minute: "2-digit" });
 const enabledSources = () => new Set([...document.querySelectorAll("#srcs input:checked")].map((i) => i.value));
+const avgRadius = () => +$("#avgr").value;
+const median = (a) => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
 
-function median(a) { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
-
-// Robust mean: drop values > OUTLIER_C from the median when there are >= 3 values
-function robust(vals) {
-  if (!vals.length) return null;
-  let keep = vals;
-  if (vals.length >= 3) { const m = median(vals); keep = vals.filter((v) => Math.abs(v - m) <= OUTLIER_C); }
-  const mean = keep.reduce((a, b) => a + b, 0) / keep.length;
-  return { mean, median: median(vals), min: Math.min(...keep), max: Math.max(...keep), n: keep.length, dropped: vals.length - keep.length, med: median(vals) };
+// Robust spread: tolerance = max(MIN_TOL, 3.5 × MAD-sigma). With few values fall back to 2.5 °C.
+function centre(vals) {
+  const med = median(vals);
+  if (vals.length < 5) return { med, tol: 2.5 };
+  const mad = median(vals.map((v) => Math.abs(v - med))) * 1.4826;
+  return { med, tol: Math.max(MIN_TOL, 3.5 * mad) };
 }
 
 // Stull (2011) wet-bulb approximation, T in °C, RH in %
@@ -34,56 +41,111 @@ function wetBulb(T, RH) {
 function tempColor(t) {
   const stops = [[-6, [40, 70, 200]], [-2, [63, 140, 245]], [0, [127, 211, 255]], [2, [220, 235, 240]], [5, [255, 200, 90]], [10, [255, 110, 70]]];
   if (t <= stops[0][0]) return `rgb(${stops[0][1]})`;
-  for (let i = 1; i < stops.length; i++) {
-    if (t <= stops[i][0]) {
-      const [t0, c0] = stops[i - 1], [t1, c1] = stops[i], f = (t - t0) / (t1 - t0);
-      return `rgb(${c0.map((c, j) => Math.round(c + f * (c1[j] - c)))})`;
-    }
+  for (let i = 1; i < stops.length; i++) if (t <= stops[i][0]) {
+    const [t0, c0] = stops[i - 1], [t1, c1] = stops[i], f = (t - t0) / (t1 - t0);
+    return `rgb(${c0.map((c, j) => Math.round(c + f * (c1[j] - c)))})`;
   }
   return `rgb(${stops[stops.length - 1][1]})`;
 }
 
-function computeAverage() {
-  const src = enabledSources();
+// ---------------------------------------------------------------- quality control
+// Uses ALL stations (every source, whole map radius) as the reference, so one source cannot hide its own bias.
+function qualityControl() {
   const buckets = new Map();
+  for (const s of D.stations) for (const [b, t] of D.series[s.key] || []) {
+    if (!buckets.has(b)) buckets.set(b, []);
+    buckets.get(b).push(t);
+  }
+  const ref = new Map([...buckets].map(([b, v]) => [b, centre(v)]));
+  const flags = {};
   for (const s of D.stations) {
-    if (!src.has(s.source)) continue;
+    const rows = D.series[s.key] || [];
+    const devs = [], recent = rows.filter((r) => r[0] >= D.now - 6 * 3600).map((r) => r[1]);
+    let rejected = 0;
+    for (const [b, t] of rows) {
+      const c = ref.get(b); if (!c || buckets.get(b).length < 5) continue;
+      devs.push(t - c.med); if (Math.abs(t - c.med) > c.tol) rejected++;
+    }
+    const f = { bias: devs.length >= 6 ? median(devs) : null, bad: null };
+    if (recent.length >= 24 && Math.max(...recent) - Math.min(...recent) < 0.05) f.bad = "vastgelopen";
+    else if (f.bias != null && Math.abs(f.bias) > BIAS_LIMIT) f.bad = `afwijkend ${sfmt(f.bias)}°`;
+    else if (devs.length >= 12 && rejected / devs.length > 0.3) f.bad = "vaak uitschieter";
+    flags[s.key] = f;
+  }
+  // reference for "now": latest reading of every fresh station
+  const fresh = D.stations.filter((s) => D.now - s.latest.ts < STALE_S && !flags[s.key].bad).map((s) => s.latest.temp);
+  return { ref, flags, now: fresh.length ? centre(fresh) : null };
+}
+
+function weightOf(s) {
+  const d = s.dist_km;
+  return (SRC_WEIGHT[s.source] ?? 1) * ($("#idw").checked ? 1 / Math.max(d, IDW_MIN_KM) ** 2 : 1);
+}
+
+// why a station does / does not count; null = it counts
+function exclusion(s, src) {
+  if (Q.flags[s.key].bad) return Q.flags[s.key].bad;
+  if (!src.has(s.source)) return "bron uit";
+  if (s.dist_km > avgRadius()) return "buiten straal";
+  return null;
+}
+
+function weightedStats(items) { // items: {t, rh, w}
+  if (!items.length) return null;
+  const W = items.reduce((a, x) => a + x.w, 0);
+  const rh = items.filter((x) => x.rh != null);
+  const Wr = rh.reduce((a, x) => a + x.w, 0);
+  return {
+    mean: items.reduce((a, x) => a + x.t * x.w, 0) / W, n: items.length,
+    min: Math.min(...items.map((x) => x.t)), max: Math.max(...items.map((x) => x.t)),
+    rh: Wr ? rh.reduce((a, x) => a + x.rh * x.w, 0) / Wr : null,
+  };
+}
+
+function computeAverage() {
+  const src = enabledSources(), per = new Map();
+  for (const s of D.stations) {
+    if (exclusion(s, src)) continue;
+    const w = weightOf(s);
     for (const [b, t, rh] of D.series[s.key] || []) {
-      if (!buckets.has(b)) buckets.set(b, { t: [], rh: [] });
-      const e = buckets.get(b); e.t.push(t); if (rh != null) e.rh.push(rh);
+      const c = Q.ref.get(b);
+      if (c && Math.abs(t - c.med) > c.tol) continue;     // outlier in this time step
+      if (!per.has(b)) per.set(b, []);
+      per.get(b).push({ t, rh, w });
     }
   }
-  return [...buckets.keys()].sort((a, b) => a - b).map((b) => {
-    const e = buckets.get(b), r = robust(e.t);
-    return { b, ...r, rh: e.rh.length ? median(e.rh) : null };
-  });
+  return [...per.keys()].sort((a, b) => a - b).map((b) => ({ b, ...weightedStats(per.get(b)) }));
 }
 
 function currentState() {
-  const src = enabledSources();
-  const cur = D.stations.filter((s) => src.has(s.source) && D.now - s.latest.ts < STALE_S);
-  const r = robust(cur.map((s) => s.latest.temp));
-  const rhs = cur.map((s) => s.latest.rh).filter((x) => x != null);
-  return { r, rh: rhs.length ? median(rhs) : null, cur };
+  const src = enabledSources(), items = [], status = {};
+  const W = {};
+  for (const s of D.stations) {
+    let why = D.now - s.latest.ts >= STALE_S ? "verouderd" : exclusion(s, src);
+    if (!why && Q.now && Math.abs(s.latest.temp - Q.now.med) > Q.now.tol) why = "uitschieter";
+    status[s.key] = why;
+    if (!why) { W[s.key] = weightOf(s); items.push({ t: s.latest.temp, rh: s.latest.rh, w: W[s.key] }); }
+  }
+  const tot = Object.values(W).reduce((a, b) => a + b, 0);
+  for (const k in W) W[k] /= tot;
+  return { r: weightedStats(items), status, share: W };
 }
 
-function renderKpis(avg) {
-  const { r, rh, cur } = currentState();
-  const now = $("#k-now");
+// ---------------------------------------------------------------- rendering
+function renderKpis(avg, cur) {
+  const { r } = cur, now = $("#k-now");
   now.textContent = r ? `${fmt(r.mean)}°` : "–";
-  now.classList.toggle("frost", r && r.mean <= 0);
-  $("#k-n").textContent = r ? `${r.n} stations${r.dropped ? `, ${r.dropped} uitschieter(s) genegeerd` : ""}` : "geen actuele data";
-  const wb = r ? wetBulb(r.mean, rh) : null;
+  now.classList.toggle("frost", !!r && r.mean <= 0);
+  const excluded = Object.values(cur.status).filter((x) => x && !["bron uit", "buiten straal", "verouderd"].includes(x)).length;
+  $("#k-n").textContent = r ? `${r.n} stations binnen ${avgRadius()} km${excluded ? ` · ${excluded} afgekeurd` : ""}` : "geen actuele data";
+  const wb = r ? wetBulb(r.mean, r.rh) : null;
   $("#k-wb").textContent = wb != null ? `${fmt(wb)}°` : "–";
   $("#k-range").textContent = r ? `spreiding ${fmt(r.min)} … ${fmt(r.max)}°` : "";
-  // trend: compare average now with ~1h ago
-  const last = avg.filter((a) => a.n >= 1).slice(-1)[0];
-  const prev = last && avg.filter((a) => a.b <= last.b - 3600).slice(-1)[0];
+  const last = avg[avg.length - 1], prev = last && avg.filter((a) => a.b <= last.b - 3600).pop();
   if (last && prev) {
     const d = last.mean - prev.mean;
-    $("#k-trend").textContent = `${d > 0.05 ? "↑" : d < -0.05 ? "↓" : "→"} ${d > 0 ? "+" : ""}${fmt(d)}°`;
+    $("#k-trend").textContent = `${d > 0.05 ? "↑" : d < -0.05 ? "↓" : "→"} ${sfmt(d)}°`;
   } else $("#k-trend").textContent = "–";
-  // forecast minimum until tomorrow 10:00 local
   const end = new Date(); if (end.getHours() >= 10) end.setDate(end.getDate() + 1); end.setHours(10, 0, 0, 0);
   const fc = D.forecast.filter((f) => f.ts >= D.now - 1800 && f.ts <= end / 1000);
   if (fc.length) {
@@ -91,15 +153,15 @@ function renderKpis(avg) {
     $("#k-fc").textContent = `min ${fmt(m.temp)}°`;
     $("#k-fcnote").textContent = `rond ${tfmt(m.ts)} · dauwpunt ${fmt(m.dewpoint)}° · wind ${fmt(m.wind)} m/s · bew. ${m.cloud == null ? "–" : Math.round(m.cloud)}%`;
   } else { $("#k-fc").textContent = "–"; $("#k-fcnote").textContent = "geen verwachting"; }
-  return { r, cur };
 }
 
 function renderChart(avg) {
-  const ds = [];
   const pts = (f) => avg.map((a) => ({ x: a.b * 1000, y: f(a) }));
-  ds.push({ label: "min", data: pts((a) => a.min), borderWidth: 0, pointRadius: 0, fill: false, order: 9 });
-  ds.push({ label: "spreiding", data: pts((a) => a.max), borderWidth: 0, pointRadius: 0, fill: "-1", backgroundColor: "rgba(127,211,255,.15)", order: 9 });
-  ds.push({ label: "Gemiddelde", data: pts((a) => a.mean), borderColor: "#7fd3ff", backgroundColor: "#7fd3ff", borderWidth: 3, pointRadius: 0, tension: 0.25, spanGaps: 1800 * 1000, order: 1 });
+  const ds = [
+    { label: "min", data: pts((a) => a.min), borderWidth: 0, pointRadius: 0, fill: false, order: 9 },
+    { label: "spreiding", data: pts((a) => a.max), borderWidth: 0, pointRadius: 0, fill: "-1", backgroundColor: "rgba(127,211,255,.15)", order: 9 },
+    { label: "Gemiddelde", data: pts((a) => a.mean), borderColor: "#7fd3ff", backgroundColor: "#7fd3ff", borderWidth: 3, pointRadius: 0, tension: 0.25, spanGaps: 1800 * 1000, order: 1 },
+  ];
   const wbPts = avg.map((a) => ({ x: a.b * 1000, y: wetBulb(a.mean, a.rh) }));
   if (wbPts.some((p) => p.y != null)) ds.push({ label: "Natte bol", data: wbPts, borderColor: "#5c8cff", borderWidth: 1.5, borderDash: [2, 3], pointRadius: 0, tension: 0.25, hidden: true, order: 2 });
   if ($("#showfc").checked && D.forecast.length)
@@ -110,7 +172,7 @@ function renderChart(avg) {
     const c = PICK_COLORS[ci++ % PICK_COLORS.length]; s._color = c;
     ds.push({ label: s.name, data: (D.series[key] || []).map(([b, t]) => ({ x: b * 1000, y: t })), borderColor: c, borderWidth: 1.5, pointRadius: 0, tension: 0.2, spanGaps: 1800 * 1000, order: 4 });
   }
-  const zeroLine = { id: "zero", afterDraw(c) {
+  const refLines = { id: "ref", afterDraw(c) {
     const y = c.scales.y, x = c.scales.x, ctx = c.ctx;
     for (const [v, col, lbl] of [[0, "rgba(255,255,255,.55)", "0°"], [-2, "rgba(127,211,255,.45)", "−2°"]]) {
       if (v < y.min || v > y.max) continue;
@@ -122,7 +184,7 @@ function renderChart(avg) {
     if (nx > x.left && nx < x.right) { ctx.save(); ctx.strokeStyle = "rgba(255,179,92,.6)"; ctx.beginPath(); ctx.moveTo(nx, y.top); ctx.lineTo(nx, y.bottom); ctx.stroke(); ctx.restore(); }
   } };
   const cfg = {
-    type: "line", data: { datasets: ds }, plugins: [zeroLine],
+    type: "line", data: { datasets: ds }, plugins: [refLines],
     options: {
       maintainAspectRatio: false, animation: false, parsing: false, normalized: true,
       interaction: { mode: "nearest", axis: "x", intersect: false },
@@ -140,81 +202,91 @@ function renderChart(avg) {
 }
 
 function initMap() {
-  map = L.map("map", { zoomControl: true }).setView([D.center.lat, D.center.lon], 11);
+  map = L.map("map").setView([D.center.lat, D.center.lon], 11);
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(map);
-  const circle = L.circle([D.center.lat, D.center.lon], { radius: D.radius_km * 1000, color: "#3fa9f5", weight: 1, fillOpacity: 0.04 }).addTo(map);
+  const circle = L.circle([D.center.lat, D.center.lon], { radius: D.radius_km * 1000, color: "#3fa9f5", weight: 1, fillOpacity: 0.03 }).addTo(map);
+  avgCircle = L.circle([D.center.lat, D.center.lon], { radius: avgRadius() * 1000, color: "#7fd3ff", weight: 1.5, dashArray: "5 5", fill: false }).addTo(map);
+  L.circleMarker([D.center.lat, D.center.lon], { radius: 6, color: "#fff", weight: 2, fillColor: "#3fa9f5", fillOpacity: 1 }).addTo(map).bindTooltip(D.center.name);
   map.fitBounds(circle.getBounds(), { padding: [4, 4] });
-  L.circleMarker([D.center.lat, D.center.lon], { radius: 5, color: "#fff", weight: 2, fillColor: "#3fa9f5", fillOpacity: 1 }).addTo(map).bindTooltip(D.center.name);
   layer = L.layerGroup().addTo(map);
 }
 
 function togglePick(key) { picked.has(key) ? picked.delete(key) : picked.add(key); render(); }
 window.togglePick = togglePick;
 
-function renderMapAndTable(r) {
-  const src = enabledSources();
-  const med = r ? r.med : null;
+function renderMapAndTable(cur) {
+  avgCircle.setRadius(avgRadius() * 1000);
   layer.clearLayers();
   const rows = [];
-  const sorted = [...D.stations].sort((a, b) => a.dist_km - b.dist_km);
-  for (const s of sorted) {
-    const stale = D.now - s.latest.ts >= STALE_S;
-    const used = src.has(s.source) && !stale;
-    const out = used && med != null && r.n + r.dropped >= 3 && Math.abs(s.latest.temp - med) > OUTLIER_C;
-    const shape = s.source === "knmi" ? 9 : s.source === "wow" ? 7 : 6;
+  for (const s of [...D.stations].sort((a, b) => a.dist_km - b.dist_km)) {
+    const why = cur.status[s.key], used = !why, stale = why === "verouderd";
+    const bad = why && !["bron uit", "buiten straal", "verouderd"].includes(why);
+    const share = cur.share[s.key];
     const m = L.circleMarker([s.lat, s.lon], {
-      radius: shape, weight: s.official ? 3 : 1.5, color: stale ? "#555" : out ? "#ffb35c" : "#0e1a24",
-      fillColor: stale ? "#666" : tempColor(s.latest.temp), fillOpacity: used ? 0.95 : 0.45,
-      dashArray: s.source === "sensorcommunity" ? "2 2" : null,
+      radius: s.source === "knmi" ? 9 : s.source === "wow" ? 7 : 5, weight: s.official ? 3 : bad ? 2 : 1,
+      color: bad ? "#ffb35c" : "#0e1a24", fillColor: stale || bad ? "#666" : tempColor(s.latest.temp),
+      fillOpacity: used ? 0.95 : 0.35, dashArray: s.source === "sensorcommunity" ? "2 2" : null,
     }).addTo(layer);
-    if (!stale) m.bindTooltip(fmt(s.latest.temp), { permanent: true, direction: "right", className: "tlabel", offset: [6, 0] });
-    m.bindPopup(`<b>${s.name}</b><br>${SRC_LABEL[s.source]}${s.official ? " (officieel)" : ""} · ${fmt(s.dist_km)} km<br>
-      ${fmt(s.latest.temp)} °C${s.latest.rh != null ? ` · RV ${Math.round(s.latest.rh)}%` : ""}<br>
-      om ${tfmt(s.latest.ts)}${stale ? " (verouderd)" : ""}${out ? "<br><i>uitschieter, niet meegeteld</i>" : ""}<br>
-      <button onclick="togglePick('${s.key}')">${picked.has(s.key) ? "Uit grafiek" : "In grafiek"}</button>`);
+    if (used) m.bindTooltip(fmt(s.latest.temp), { permanent: true, direction: "right", className: "tlabel", offset: [6, 0] });
+    const name = esc(s.name), key = esc(s.key);
+    const st = used ? `telt mee (${fmt(share * 100, 0)}%)` : esc(why);
+    m.bindPopup(`<b>${name}</b><br>${SRC_LABEL[s.source]}${s.official ? " (officieel)" : ""} · ${fmt(s.dist_km)} km van de baan<br>
+      ${fmt(s.latest.temp)} °C${s.latest.rh != null ? ` · RV ${Math.round(s.latest.rh)}%` : ""} om ${tfmt(s.latest.ts)}<br>
+      ${st}${Q.flags[s.key].bias != null ? ` · afwijking t.o.v. mediaan ${sfmt(Q.flags[s.key].bias)}°` : ""}<br>
+      <button onclick="togglePick('${key}')">${picked.has(s.key) ? "Uit grafiek" : "In grafiek"}</button>`);
     const dot = picked.has(s.key) && s._color ? `<span class="dot" style="background:${s._color}"></span>` : "";
-    rows.push(`<tr class="${stale ? "stale" : ""} ${out ? "out" : ""}"><td>${dot}${s.name}</td><td>${SRC_LABEL[s.source]}</td>
+    rows.push(`<tr class="${used ? "" : "stale"} ${bad ? "out" : ""}"><td>${dot}${name}</td><td>${SRC_LABEL[s.source]}</td>
       <td>${fmt(s.dist_km)}</td><td>${fmt(s.latest.temp)}</td><td>${s.latest.rh != null ? Math.round(s.latest.rh) + "%" : "–"}</td>
-      <td>${tfmt(s.latest.ts)}</td><td><button class="${picked.has(s.key) ? "on" : ""}" onclick="togglePick('${s.key}')">grafiek</button></td></tr>`);
+      <td>${tfmt(s.latest.ts)}</td><td>${st}</td><td><button class="${picked.has(s.key) ? "on" : ""}" onclick="togglePick('${key}')">grafiek</button></td></tr>`);
   }
-  $("#tbl tbody").innerHTML = rows.join("") || `<tr><td colspan="7">Nog geen stations — de eerste ophaalronde loopt mogelijk nog.</td></tr>`;
+  $("#tbl tbody").innerHTML = rows.join("") || `<tr><td colspan="8">Nog geen stations — de eerste ophaalronde loopt mogelijk nog.</td></tr>`;
 }
 
 function renderStatus() {
-  $("#status").innerHTML = D.status.map((s) => `<span class="${s.ok ? "ok" : "bad"}" title="${(s.message || "").replace(/"/g, "&quot;")}">${SRC_LABEL[s.source] || s.source}: ${s.message || (s.ok ? "ok" : "fout")} (${tfmt(s.at)})</span>`).join("");
-  $("#updated").textContent = `Data van ${tfmt(D.updated)}`;
+  $("#status").innerHTML = D.status.map((s) => `<span class="${s.ok ? "ok" : "bad"}" title="${esc(s.message)}">${SRC_LABEL[s.source] || esc(s.source)}: ${esc(s.message || (s.ok ? "ok" : "fout"))} (${tfmt(s.at)})</span>`).join("");
+  $("#updated").textContent = `Data van ${tfmt(D.updated || D.now)}`;
 }
 
 function render() {
   if (!D) return;
-  const avg = computeAverage();
-  renderChart(avg); // first, so picked stations get their colors
-  const { r } = renderKpis(avg);
-  renderMapAndTable(r);
+  const avg = computeAverage(), cur = currentState();
+  renderChart(avg);
+  renderKpis(avg, cur);
+  renderMapAndTable(cur);
   renderStatus();
 }
 
+// ---------------------------------------------------------------- data loading
 const dayOf = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
 const getJSON = (p) => fetch(`data/${p}?v=${Math.floor(Date.now() / 60000)}`).then((r) => (r.ok ? r.json() : null));
+
+async function loadStatic(hours) {
+  const [meta, stations, forecast] = await Promise.all([getJSON("meta.json"), getJSON("stations.json"), getJSON("forecast.json")]);
+  if (!meta) throw new Error("nog geen data — de eerste run van de workflow moet nog draaien");
+  const now = Math.floor(Date.now() / 1000), since = now - hours * 3600;
+  const obs = await Promise.all(meta.days.filter((d) => d >= dayOf(since)).map((d) => getJSON(`obs/${d}.json`)));
+  const series = {};
+  for (const o of obs) for (const [k, rows] of Object.entries(o || {}))
+    for (const r of rows) if (r[0] >= since) (series[k] = series[k] || []).push(r);
+  for (const k in series) series[k].sort((a, b) => a[0] - b[0]);
+  const st = Object.entries(stations || {}).filter(([k]) => series[k]).map(([k, s]) => {
+    const last = series[k][series[k].length - 1];
+    return { ...s, key: k, latest: s.latest || { ts: last[0], temp: last[1], rh: last[2] } };
+  });
+  return { now, updated: meta.updated, center: meta.center, radius_km: meta.radius_km, stations: st, series,
+           forecast: (forecast || []).filter((f) => f.ts >= since && f.ts <= now + 36 * 3600), status: meta.status || [] };
+}
+
+async function loadServer(hours) {
+  const d = await (await fetch(`/api/data?hours=${hours}`)).json();
+  return { ...d, now: Math.floor(Date.now() / 1000) };
+}
 
 async function load() {
   try {
     const hours = +$("#hours").value;
-    const [meta, stations, forecast] = await Promise.all([getJSON("meta.json"), getJSON("stations.json"), getJSON("forecast.json")]);
-    if (!meta) throw new Error("nog geen data — de eerste run van de workflow moet nog draaien");
-    const now = Math.floor(Date.now() / 1000), since = now - hours * 3600;
-    const days = meta.days.filter((d) => d >= dayOf(since));
-    const obs = await Promise.all(days.map((d) => getJSON(`obs/${d}.json`)));
-    const series = {};
-    for (const o of obs) for (const [k, rows] of Object.entries(o || {}))
-      for (const r of rows) if (r[0] >= since) (series[k] = series[k] || []).push(r);
-    for (const k in series) series[k].sort((a, b) => a[0] - b[0]);
-    const st = Object.entries(stations || {}).filter(([k]) => series[k]).map(([k, s]) => {
-      const last = series[k][series[k].length - 1];
-      return { ...s, key: k, latest: s.latest || { ts: last[0], temp: last[1], rh: last[2] } };
-    });
-    D = { now, updated: meta.updated, center: meta.center, radius_km: meta.radius_km, stations: st, series,
-          forecast: (forecast || []).filter((f) => f.ts >= since && f.ts <= now + 36 * 3600), status: meta.status || [] };
+    D = await (STATIC ? loadStatic(hours) : loadServer(hours));
+    Q = qualityControl();
     $("#place").textContent = D.center.name; $("#radius").textContent = D.radius_km;
     if (!map) initMap();
     render();
@@ -222,7 +294,7 @@ async function load() {
 }
 
 $("#hours").addEventListener("change", load);
-$("#showfc").addEventListener("change", render);
+for (const el of ["#showfc", "#avgr", "#idw"]) $(el).addEventListener("change", render);
 document.querySelectorAll("#srcs input").forEach((i) => i.addEventListener("change", render));
 load();
 setInterval(load, REFRESH_MS);

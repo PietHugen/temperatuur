@@ -59,7 +59,7 @@ def parse_ts(v):
 
 
 def plausible(t):
-    return t is not None and -40 < t < 45
+    return t is not None and -35 <= t <= 40
 
 
 def client():

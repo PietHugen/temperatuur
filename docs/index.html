@@ -7,11 +7,11 @@
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body data-mode="static">
 <header>
   <div class="title">
-    <h1>IJsweer <span id="place">Doorn</span></h1>
-    <div class="sub" id="subtitle">Gemiddelde luchttemperatuur van weerstations binnen <span id="radius">15</span> km</div>
+    <h1>IJsweer Doorn</h1>
+    <div class="sub" id="subtitle">Gewogen gemiddelde luchttemperatuur rond <span id="place">de ijsbaan</span> · stations tot <span id="radius">15</span> km</div>
   </div>
   <div class="kpis">
     <div class="kpi main"><div class="lbl">Nu (gemiddeld)</div><div class="val" id="k-now">–</div><div class="note" id="k-n"></div></div>
@@ -38,6 +38,16 @@
     <label><input type="checkbox" value="sensorcommunity" checked> Sensor.Community</label>
     <label><input type="checkbox" value="knmi" checked> KNMI</label>
   </div>
+  <div class="group">
+    <span class="glbl">Gemiddelde over</span>
+    <select id="avgr">
+      <option value="3">3 km</option>
+      <option value="5">5 km</option>
+      <option value="8" selected>8 km</option>
+      <option value="15">15 km</option>
+    </select>
+    <label><input type="checkbox" id="idw" checked> Dichtbij weegt zwaarder</label>
+  </div>
   <div class="group"><label><input type="checkbox" id="showfc" checked> Verwachting tonen</label></div>
   <div class="group updated" id="updated"></div>
 </section>
@@ -47,7 +57,7 @@
   <div class="card mapcard"><div id="map"></div></div>
   <div class="card tablecard">
     <table id="tbl">
-      <thead><tr><th>Station</th><th>Bron</th><th>km</th><th>°C</th><th>RV</th><th>Tijd</th><th></th></tr></thead>
+      <thead><tr><th>Station</th><th>Bron</th><th>km</th><th>°C</th><th>RV</th><th>Tijd</th><th>Status</th><th></th></tr></thead>
       <tbody></tbody>
     </table>
   </div>
@@ -59,7 +69,15 @@
   <a href="https://sensor.community" target="_blank" rel="noopener">Sensor.Community</a> ·
   <a href="https://dataplatform.knmi.nl" target="_blank" rel="noopener">KNMI Data Platform</a> ·
   verwachting <a href="https://open-meteo.com/en/docs/knmi-api" target="_blank" rel="noopener">Open-Meteo (KNMI Harmonie)</a>.
-  Burgerstations zijn niet gecontroleerd; het gemiddelde laat uitschieters (&gt;2,5 °C van de mediaan) weg.</p>
+</p>
+  <details><summary>Hoe wordt het gemiddelde berekend?</summary>
+  <p>Per 10 minuten wordt de mediaan van álle stations tot 15 km bepaald. Een meting telt niet mee als hij verder dan
+  max(1,5 °C; 3,5 × de robuuste spreiding) van die mediaan ligt. Een station wordt helemaal afgekeurd als het structureel
+  meer dan 1,5 °C afwijkt (bijv. sensor tegen een muur), als het vaak een uitschieter is, of als de waarde 6 uur lang
+  niet verandert. Onmogelijke waarden (&lt;−35 of &gt;40 °C) worden bij het ophalen al weggegooid.</p>
+  <p>Het gemiddelde gebruikt alleen stations binnen de gekozen straal rond de ijsbaan, gewogen naar bron
+  (KNMI 1,5 · WOW 1 · Sensor.Community 0,5) en, als aangevinkt, naar afstand (1/afstand², binnen 1,5 km gelijk).
+  De status-kolom laat per station zien of en hoe zwaar het meetelt.</p></details>
 </footer>
 
 <script src="vendor/leaflet.js"></script>

@@ -5,10 +5,10 @@ def _f(name, default):
     return float(os.environ.get(name, default))
 
 
-# Center point: Doorn. Set to the exact location of the ijsbaan if you like.
-CENTER_LAT = _f("CENTER_LAT", 52.0330)
-CENTER_LON = _f("CENTER_LON", 5.3470)
-CENTER_NAME = os.environ.get("CENTER_NAME", "Doorn")
+# Center point: Doornsche IJsclub, IJsbaanlaantje 1, Doorn.
+CENTER_LAT = _f("CENTER_LAT", 52.02568)
+CENTER_LON = _f("CENTER_LON", 5.35019)
+CENTER_NAME = os.environ.get("CENTER_NAME", "Doornsche IJsclub")
 RADIUS_KM = _f("RADIUS_KM", 15)
 
 POLL_SECONDS = int(os.environ.get("POLL_SECONDS", 300))
