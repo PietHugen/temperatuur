@@ -50,9 +50,9 @@ const add = (key, lat, lon, f) => {
 const warm = add("sc:warm", 52.031, 5.351, (i) => ramp(i) + 2.5);      // sun / wall: rejected
 const cold = add("sc:cold", 52.032, 5.352, (i) => ramp(i) - 2.5);      // real cold spot: kept
 const frozen = add("sc:vcold", 52.033, 5.353, (i) => ramp(i) - 4);     // way too cold: rejected
-const inverse = add("sc:inv", 52.034, 5.354, (i) => ramp(39 - i));     // moves the wrong way: indoor-ish
+const sunny = add("sc:sun", 52.034, 5.354, (i) => ramp(i) + (i % 10 < 4 ? 3 : 0));  // sun 40% of the time
 const lonely = add("sc:lonely", 52.2, 5.6, (i) => 5 + 0.05 * i);                  // no buddies within 8 km
-const all = [...cluster, warm, cold, frozen, inverse, lonely];
+const all = [...cluster, warm, cold, frozen, sunny, lonely];
 const q = qualityControl(all, series, {}, NOW);
 
 test("QC: warm deviation beyond +2 rejects the station", () => {
@@ -70,8 +70,10 @@ test("QC: more than 3 below its buddies is rejected", () => {
   assert.match(q.flags["sc:vcold"].bad, /vaak afwijkend/);
 });
 
-test("QC: station that does not move with its buddies is rejected", () => {
-  assert.match(q.flags["sc:inv"].bad, /loopt niet mee/);
+test("QC: sun on part of the day drops those readings, not the whole station", () => {
+  assert.strictEqual(q.flags["sc:sun"].bad, null);
+  assert.ok(q.drop.has(`sc:sun|${buckets[0]}`));        // sunny reading dropped
+  assert.ok(!q.drop.has(`sc:sun|${buckets[5]}`));       // shaded reading kept
 });
 
 test("QC: isolated station is not tested and keeps counting", () => {

@@ -95,8 +95,8 @@ en controleert de API (geen netwerk nodig).
   of z < −3 (te koud). Te koud mag meer, omdat bijna alle fouten van burgerstations te warm meten
   (zon, muur, eigen opwarming), terwijl een koude plek in een heldere nacht meestal echt is.
 - Stations zonder 5 buren binnen 8 km worden niet getest en tellen gewoon mee.
-- Per station afgekeurd bij: > 20 % van de metingen afgekeurd, correlatie < 0,9 met de buren
-  (binnensensor), of 6 uur lang dezelfde waarde (vastgelopen sensor).
+- Per station afgekeurd bij: > 50 % van de metingen afgekeurd (binnen, kapot of warmtebron), of 6 uur lang
+  dezelfde waarde (vastgelopen sensor). Zon op een deel van de dag kost alleen die metingen, niet het station.
 - Officiële stations die zowel via WOW als via KNMI binnenkomen tellen één keer (de KNMI-versie).
 - Gemiddelde: alleen stations binnen de gekozen straal rond de ijsbaan (standaard 8 km), gewogen naar bron
   (KNMI 1,5 · WOW 1 · Sensor.Community 0,5) en naar afstand (1/afstand², binnen 1,5 km gelijk).

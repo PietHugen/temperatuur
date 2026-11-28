@@ -13,9 +13,12 @@ const BUDDY_MIN = 5;              // ... at least this many, else the nearest BU
 const BUDDY_MAX_KM = 8;           // fewer buddies than that: station is isolated, not tested, keeps counting
 const Z_WARM = 2, Z_COLD = 3;     // robust z-score limits (reading - buddy median) / spread
 const SPREAD_MIN = 1.0;           // spread never below this (°C): reject at +2 / -3 °C when buddies agree
-const BAD_FRAC = 0.2;             // station rejected if more than this share of its readings fails (CrowdQC m3)
+// Whole station out only if it fails most of the time (indoor, broken, heat source). CrowdQC uses 20 % per
+// month; over our 24 h window sun alone fails a third of the day, and those readings are dropped anyway.
+// No correlation test (CrowdQC m4): over a flat winter day it rejected good stations; indoor sensors
+// fail the warm check here anyway.
+const BAD_FRAC = 0.5;
 const MIN_TESTED = 6;             // ... judged only once this many readings were tested
-const MIN_CORR = 0.9, CORR_N = 36; // must move along with its buddies (CrowdQC m4, catches indoor sensors)
 const IDW_MIN_KM = 1.5;           // inside this distance all stations weigh the same
 const REFRESH_MS = 2 * 60 * 1000;
 const DUP_KM = 0.5;               // official stations of different sources closer than this are the same station
@@ -80,12 +83,6 @@ function nearestOfficial(stations, dups, now) {
 
 // ---------------------------------------------------------------- quality control
 const mad = (a, m) => median(a.map((v) => Math.abs(v - m))) * 1.4826;
-function corr(x, y) {
-  const n = x.length, mx = x.reduce((a, b) => a + b) / n, my = y.reduce((a, b) => a + b) / n;
-  let sxy = 0, sxx = 0, syy = 0;
-  for (let i = 0; i < n; i++) { sxy += (x[i] - mx) * (y[i] - my); sxx += (x[i] - mx) ** 2; syy += (y[i] - my) ** 2; }
-  return sxx && syy ? sxy / Math.sqrt(sxx * syy) : 1;
-}
 
 // Returns {flags: {key: {bad, bias}}, drop: Set("key|bucket")}: bad = why the whole station is out,
 // bias = its typical deviation from its buddies, drop = single readings that failed the buddy check.
@@ -98,7 +95,7 @@ function qualityControl(stations, series, dups, now) {
     if (dups[s.key]) continue;
     const nbrs = use.filter((o) => o !== s).map((o) => [distKm(s, o), o.key])
       .filter(([d]) => d <= BUDDY_MAX_KM).sort((a, b) => a[0] - b[0]);
-    const rows = series[s.key] || [], devs = [], own = [], ref = [];
+    const rows = series[s.key] || [], devs = [];
     let failed = 0;
     for (const [b, t] of rows) {
       const near = [], all = [];
@@ -110,7 +107,7 @@ function qualityControl(stations, series, dups, now) {
       const buddies = near.length >= BUDDY_MIN ? near : all.slice(0, BUDDY_MIN);
       if (buddies.length < BUDDY_MIN) continue;             // isolated at this time step
       const m = median(buddies), z = (t - m) / Math.max(SPREAD_MIN, mad(buddies, m));
-      devs.push(t - m); own.push(t); ref.push(m);
+      devs.push(t - m);
       if (z > Z_WARM || z < -Z_COLD) { failed++; drop.add(`${s.key}|${b}`); }
     }
     f.bias = devs.length >= 6 ? median(devs) : null;
@@ -118,7 +115,6 @@ function qualityControl(stations, series, dups, now) {
     if (recent.length >= 24 && Math.max(...recent) - Math.min(...recent) < 0.05) f.bad = "vastgelopen";
     else if (devs.length >= MIN_TESTED && failed / devs.length > BAD_FRAC)
       f.bad = `vaak afwijkend (${Math.round((100 * failed) / devs.length)}%)`;
-    else if (own.length >= CORR_N && corr(own, ref) < MIN_CORR) f.bad = "loopt niet mee met buren";
   }
   return { flags, drop };
 }
