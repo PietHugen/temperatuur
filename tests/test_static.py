@@ -13,6 +13,8 @@ collect.C.client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handl
 
 
 def test_static():
+    collect.OUT = out  # another test module may have imported collect first, with its own OUT_DIR
+    collect.C.client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
     asyncio.run(collect.main())
     asyncio.run(collect.main())  # second run must merge, not duplicate
     meta = json.loads((out / "meta.json").read_text())

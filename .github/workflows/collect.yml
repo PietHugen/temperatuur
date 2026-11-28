@@ -3,7 +3,12 @@ name: Temperatuur ophalen
 on:
   schedule:
     - cron: "3,13,23,33,43,53 * * * *"   # elke 10 min, niet precies op het hele uur
-  workflow_dispatch: {}
+  workflow_dispatch:   # ook aangeroepen door cron-job.org (zonder inputs), zie README
+    inputs:
+      backfill_hours:
+        description: "Gaten bijvullen over de laatste N uur (leeg = alleen ophalen)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -15,7 +20,13 @@ concurrency:
 jobs:
   collect:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 15
+    env:
+      KNMI_EDR_API_KEY: ${{ secrets.KNMI_EDR_API_KEY }}
+      CENTER_LAT: ${{ vars.CENTER_LAT || '52.02568' }}
+      CENTER_LON: ${{ vars.CENTER_LON || '5.35019' }}
+      CENTER_NAME: ${{ vars.CENTER_NAME || 'Doornsche IJsclub' }}
+      RADIUS_KM: ${{ vars.RADIUS_KM || '15' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,13 +35,17 @@ jobs:
           cache: pip
       - run: pip install httpx
       - name: Collect
-        env:
-          KNMI_EDR_API_KEY: ${{ secrets.KNMI_EDR_API_KEY }}
-          CENTER_LAT: ${{ vars.CENTER_LAT || '52.02568' }}
-          CENTER_LON: ${{ vars.CENTER_LON || '5.35019' }}
-          CENTER_NAME: ${{ vars.CENTER_NAME || 'Doornsche IJsclub' }}
-          RADIUS_KM: ${{ vars.RADIUS_KM || '15' }}
         run: python scripts/collect.py
+      - name: Backfill
+        # Handmatig via de input, of automatisch bij de eerste run tussen 06:00 en 06:10 UTC: dan staat het
+        # Sensor.Community-archief van gisteren online (rond 04:30 UTC) en worden gemiste runs bijgevuld.
+        env:
+          HOURS: ${{ inputs.backfill_hours }}
+        run: |
+          if [ -z "$HOURS" ] && [ "$(date -u +%H)" = "06" ] && [ "$(date -u +%M)" -lt 10 ]; then HOURS=30; fi
+          if [ -z "$HOURS" ]; then echo "geen backfill"; exit 0; fi
+          case "$HOURS" in *[!0-9]*) echo "backfill_hours moet een heel getal zijn"; exit 1;; esac
+          python scripts/backfill.py "$HOURS"
       - name: Commit data
         run: |
           git config user.name "temperatuur-bot"
