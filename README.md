@@ -18,7 +18,20 @@ je kunt spuiten op de ijsbaan.
      (standaard: Doornsche IJsclub, IJsbaanlaantje 1, 52.02568 N / 5.35019 O).
 4. **Actions → Temperatuur ophalen → Run workflow** voor de eerste run (vult meteen ~24 uur WOW-historie en 48 uur KNMI).
 
-Let op: GitHub-schedules zijn best-effort; runs kunnen bij drukte een paar minuten (soms langer) later lopen.
+### Elke 10 minuten starten: cron-job.org
+GitHub's eigen `schedule` is best-effort en ging in november 2026 voor deze repo helemaal niet af. Daarom
+start [cron-job.org](https://cron-job.org) de workflow elke 10 minuten via de API (het schema in de workflow
+blijft als reserve staan; dubbele runs wachten op elkaar en zijn onschuldig):
+- fine-grained token met alleen deze repo en **Actions: Read and write**;
+- `POST https://api.github.com/repos/PietHugen/temperatuur/actions/workflows/collect.yml/dispatches`
+  met headers `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`,
+  `Content-Type: application/json` en body `{"ref":"main"}` (antwoord: 204).
+
+### Gemiste data bijvullen
+`scripts/backfill.py` vult gaten na gemiste runs: WOW-historie per station, het dagarchief van
+Sensor.Community en KNMI over een tijdsbereik. Dat gebeurt vanzelf bij de eerste run tussen 06:00 en
+06:10 UTC (laatste 30 uur; het Sensor.Community-archief van gisteren staat dan online, rond 04:30 UTC).
+Handmatig: **Actions → Temperatuur ophalen → Run workflow** met `backfill_hours`, bijvoorbeeld `48`.
 
 ## Zelf hosten (alternatief)
 De map `app/` is dezelfde app als FastAPI-server met SQLite (`Dockerfile`, `docker-compose.yml`,
