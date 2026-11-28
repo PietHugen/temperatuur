@@ -191,6 +191,11 @@ function renderKpis(avg, cur) {
     : "geen KNMI-station";
   const wb = r ? wetBulb(r.mean, r.rh) : null;
   $("#k-wb").textContent = wb != null ? `${fmt(wb)}°` : "–";
+  const wbDiff = wb != null ? r.mean - wb : null;
+  $("#k-wb-note").textContent = wb != null ? `${fmt(wbDiff)}° onder lucht · RV ${Math.round(r.rh)}%` : "met verdamping";
+  $("#info-wb-live").textContent = wb != null
+    ? `Nu: lucht ${fmt(r.mean)}° bij ${Math.round(r.rh)}% luchtvochtigheid, dus een nat oppervlak koelt af tot ongeveer ${fmt(wb)}°.${wb <= 0 && r.mean > 0 ? " Water kan dus bevriezen, al is de lucht boven nul." : ""}`
+    : "Op dit moment is er geen luchtvochtigheid beschikbaar, dus geen natte bol.";
   $("#k-range").textContent = r ? `spreiding ${fmt(r.min)} … ${fmt(r.max)}°` : "";
   const last = avg[avg.length - 1], prev = last && avg.filter((a) => a.b <= last.b - 3600).pop();
   if (last && prev) {

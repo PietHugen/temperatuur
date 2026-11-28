@@ -16,11 +16,27 @@
   <div class="kpis">
     <div class="kpi main"><div class="lbl">Nu (gemiddeld)</div><div class="val" id="k-now">–</div><div class="note" id="k-n"></div></div>
     <div class="kpi main"><div class="lbl">KNMI dichtstbij</div><div class="val" id="k-knmi">–</div><div class="note" id="k-knmi-note"></div></div>
-    <div class="kpi"><div class="lbl">Natte bol</div><div class="val sm" id="k-wb">–</div><div class="note">met verdamping</div></div>
+    <div class="kpi"><div class="lbl">Natte bol <button class="info" popovertarget="info-wb" aria-label="Wat is de natte bol?" title="Wat is dit?">?</button></div><div class="val sm" id="k-wb">–</div><div class="note" id="k-wb-note">met verdamping</div></div>
     <div class="kpi"><div class="lbl">Trend 1 uur</div><div class="val sm" id="k-trend">–</div><div class="note" id="k-range"></div></div>
     <div class="kpi"><div class="lbl">Komende nacht (model)</div><div class="val sm" id="k-fc">–</div><div class="note" id="k-fcnote">KNMI Harmonie</div></div>
   </div>
 </header>
+
+<div id="info-wb" class="pop" popover>
+  <h3>Natte bol: hoe koud wordt het als er water verdampt?</h3>
+  <p>Wikkel een nat doekje om een thermometer. Het water verdampt, en verdampen kost warmte: de thermometer koelt af,
+  tot onder de luchttemperatuur. Die lagere temperatuur heet de <b>natte-boltemperatuur</b>.</p>
+  <p>Hoe droger de lucht, hoe sneller het water verdampt en hoe groter het verschil. Bij 100% luchtvochtigheid verdampt
+  er niets meer en is de natte bol gelijk aan de luchttemperatuur.</p>
+  <p><b>Waarom dit voor de ijsbaan telt:</b> een nat oppervlak, zoals vers gespoten water of een natte ijslaag, koelt af
+  tot ongeveer de natte bol, niet tot de luchttemperatuur. Is het +1° met droge lucht (70%), dan ligt de natte bol rond
+  −1,4° en kan water toch bevriezen. Bij +1° en vochtige lucht (90%) ligt hij rond 0° en lukt dat nauwelijks.</p>
+  <p class="live" id="info-wb-live"></p>
+  <p class="fine">Berekend uit de gemiddelde temperatuur en luchtvochtigheid van de stations (formule van Stull, nauwkeurig
+  tot ongeveer 0,3°), niet gemeten. Wind versnelt de verdamping; uitstraling op heldere nachten kan het ijs nog kouder
+  maken dan de natte bol.</p>
+  <button class="close" popovertarget="info-wb" popovertargetaction="hide">Sluiten</button>
+</div>
 
 <section class="controls">
   <div class="group">
