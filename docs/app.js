@@ -4,8 +4,18 @@ const SRC_LABEL = { wow: "WOW-NL", sensorcommunity: "Sensor.Community", knmi: "K
 // Source weights: official KNMI > WOW stations > cheap Sensor.Community sensors
 const SRC_WEIGHT = { knmi: 1.5, wow: 1, sensorcommunity: 0.5 };
 const STALE_S = 45 * 60;          // latest reading counts as "now" if newer than this
-const MIN_TOL = 1.5;              // never reject readings closer than this to the median (°C)
-const BIAS_LIMIT = 1.5;           // station whose typical deviation from the median exceeds this is excluded
+// Quality control: spatial buddy check after CrowdQC+ (Fenner et al. 2021, level m5) and MET Norway's
+// TITAN (Nipen et al. 2020). Each reading is compared with nearby stations at the same time step; warm
+// deviations are judged stricter than cold ones, because almost every error in citizen thermometers
+// (sun, walls, self-heating) reads too warm, while a cold spot on a clear night is usually real.
+const BUDDY_KM = 3;               // buddies: stations within this distance ...
+const BUDDY_MIN = 5;              // ... at least this many, else the nearest BUDDY_MIN within BUDDY_MAX_KM
+const BUDDY_MAX_KM = 8;           // fewer buddies than that: station is isolated, not tested, keeps counting
+const Z_WARM = 2, Z_COLD = 3;     // robust z-score limits (reading - buddy median) / spread
+const SPREAD_MIN = 1.0;           // spread never below this (°C): reject at +2 / -3 °C when buddies agree
+const BAD_FRAC = 0.2;             // station rejected if more than this share of its readings fails (CrowdQC m3)
+const MIN_TESTED = 6;             // ... judged only once this many readings were tested
+const MIN_CORR = 0.9, CORR_N = 36; // must move along with its buddies (CrowdQC m4, catches indoor sensors)
 const IDW_MIN_KM = 1.5;           // inside this distance all stations weigh the same
 const REFRESH_MS = 2 * 60 * 1000;
 const DUP_KM = 0.5;               // official stations of different sources closer than this are the same station
@@ -24,14 +34,6 @@ const tfmt = (ts) => new Date(ts * 1000).toLocaleTimeString("nl-NL", { hour: "2-
 const enabledSources = () => new Set([...document.querySelectorAll("#srcs input:checked")].map((i) => i.value));
 const avgRadius = () => +$("#avgr").value;
 const median = (a) => { const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-
-// Robust spread: tolerance = max(MIN_TOL, 3.5 × MAD-sigma). With few values fall back to 2.5 °C.
-function centre(vals) {
-  const med = median(vals);
-  if (vals.length < 5) return { med, tol: 2.5 };
-  const mad = median(vals.map((v) => Math.abs(v - med))) * 1.4826;
-  return { med, tol: Math.max(MIN_TOL, 3.5 * mad) };
-}
 
 // Stull (2011) wet-bulb approximation, T in °C, RH in %
 function wetBulb(T, RH) {
@@ -77,32 +79,48 @@ function nearestOfficial(stations, dups, now) {
 }
 
 // ---------------------------------------------------------------- quality control
-// Uses ALL stations (every source, whole map radius) as the reference, so one source cannot hide its own bias.
-function qualityControl() {
-  const buckets = new Map();
-  for (const s of D.stations) if (!D.dups[s.key]) for (const [b, t] of D.series[s.key] || []) {
-    if (!buckets.has(b)) buckets.set(b, []);
-    buckets.get(b).push(t);
-  }
-  const ref = new Map([...buckets].map(([b, v]) => [b, centre(v)]));
-  const flags = {};
-  for (const s of D.stations) {
-    const rows = D.series[s.key] || [];
-    const devs = [], recent = rows.filter((r) => r[0] >= D.now - 6 * 3600).map((r) => r[1]);
-    let rejected = 0;
+const mad = (a, m) => median(a.map((v) => Math.abs(v - m))) * 1.4826;
+function corr(x, y) {
+  const n = x.length, mx = x.reduce((a, b) => a + b) / n, my = y.reduce((a, b) => a + b) / n;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) { sxy += (x[i] - mx) * (y[i] - my); sxx += (x[i] - mx) ** 2; syy += (y[i] - my) ** 2; }
+  return sxx && syy ? sxy / Math.sqrt(sxx * syy) : 1;
+}
+
+// Returns {flags: {key: {bad, bias}}, drop: Set("key|bucket")}: bad = why the whole station is out,
+// bias = its typical deviation from its buddies, drop = single readings that failed the buddy check.
+function qualityControl(stations, series, dups, now) {
+  const use = stations.filter((s) => !dups[s.key]);
+  const val = new Map(use.map((s) => [s.key, new Map((series[s.key] || []).map((r) => [r[0], r[1]]))]));
+  const flags = {}, drop = new Set();
+  for (const s of stations) {
+    const f = (flags[s.key] = { bias: null, bad: null });
+    if (dups[s.key]) continue;
+    const nbrs = use.filter((o) => o !== s).map((o) => [distKm(s, o), o.key])
+      .filter(([d]) => d <= BUDDY_MAX_KM).sort((a, b) => a[0] - b[0]);
+    const rows = series[s.key] || [], devs = [], own = [], ref = [];
+    let failed = 0;
     for (const [b, t] of rows) {
-      const c = ref.get(b); if (!c || buckets.get(b).length < 5) continue;
-      devs.push(t - c.med); if (Math.abs(t - c.med) > c.tol) rejected++;
+      const near = [], all = [];
+      for (const [d, k] of nbrs) {
+        const v = val.get(k).get(b);
+        if (v == null) continue;
+        all.push(v); if (d <= BUDDY_KM) near.push(v);
+      }
+      const buddies = near.length >= BUDDY_MIN ? near : all.slice(0, BUDDY_MIN);
+      if (buddies.length < BUDDY_MIN) continue;             // isolated at this time step
+      const m = median(buddies), z = (t - m) / Math.max(SPREAD_MIN, mad(buddies, m));
+      devs.push(t - m); own.push(t); ref.push(m);
+      if (z > Z_WARM || z < -Z_COLD) { failed++; drop.add(`${s.key}|${b}`); }
     }
-    const f = { bias: devs.length >= 6 ? median(devs) : null, bad: null };
+    f.bias = devs.length >= 6 ? median(devs) : null;
+    const recent = rows.filter((r) => r[0] >= now - 6 * 3600).map((r) => r[1]);
     if (recent.length >= 24 && Math.max(...recent) - Math.min(...recent) < 0.05) f.bad = "vastgelopen";
-    else if (f.bias != null && Math.abs(f.bias) > BIAS_LIMIT) f.bad = `afwijkend ${sfmt(f.bias)}°`;
-    else if (devs.length >= 12 && rejected / devs.length > 0.3) f.bad = "vaak uitschieter";
-    flags[s.key] = f;
+    else if (devs.length >= MIN_TESTED && failed / devs.length > BAD_FRAC)
+      f.bad = `vaak afwijkend (${Math.round((100 * failed) / devs.length)}%)`;
+    else if (own.length >= CORR_N && corr(own, ref) < MIN_CORR) f.bad = "loopt niet mee met buren";
   }
-  // reference for "now": latest reading of every fresh station
-  const fresh = D.stations.filter((s) => D.now - s.latest.ts < STALE_S && !flags[s.key].bad && !D.dups[s.key]).map((s) => s.latest.temp);
-  return { ref, flags, now: fresh.length ? centre(fresh) : null };
+  return { flags, drop };
 }
 
 function weightOf(s) {
@@ -137,8 +155,7 @@ function computeAverage() {
     if (exclusion(s, src)) continue;
     const w = weightOf(s);
     for (const [b, t, rh] of D.series[s.key] || []) {
-      const c = Q.ref.get(b);
-      if (c && Math.abs(t - c.med) > c.tol) continue;     // outlier in this time step
+      if (Q.drop.has(`${s.key}|${b}`)) continue;          // failed the buddy check at this time step
       if (!per.has(b)) per.set(b, []);
       per.get(b).push({ t, rh, w });
     }
@@ -151,7 +168,7 @@ function currentState() {
   const W = {};
   for (const s of D.stations) {
     let why = D.now - s.latest.ts >= STALE_S ? "verouderd" : exclusion(s, src);
-    if (!why && Q.now && Math.abs(s.latest.temp - Q.now.med) > Q.now.tol) why = "uitschieter";
+    if (!why && Q.drop.has(`${s.key}|${s.latest.ts - (s.latest.ts % 600)}`)) why = "uitschieter";
     status[s.key] = why;
     if (!why) { W[s.key] = weightOf(s); items.push({ t: s.latest.temp, rh: s.latest.rh, w: W[s.key] }); }
   }
@@ -168,7 +185,7 @@ function renderKpis(avg, cur) {
   const { r } = cur, now = $("#k-now");
   now.textContent = r ? `${fmt(r.mean)}°` : "–";
   now.classList.toggle("frost", !!r && r.mean <= 0);
-  const excluded = Object.values(cur.status).filter((x) => x && !NEUTRAL.includes(x)).length;
+  const excluded = D.stations.filter((s) => s.dist_km <= avgRadius() && cur.status[s.key] && !NEUTRAL.includes(cur.status[s.key])).length;
   $("#k-n").textContent = r ? `${r.n} stations binnen ${avgRadius()} km${excluded ? ` · ${excluded} afgekeurd` : ""}` : "geen actuele data";
   const k = nearestOfficial(D.stations, D.dups, D.now), kv = $("#k-knmi");
   kv.textContent = k ? `${fmt(k.latest.temp)}°` : "–";
@@ -270,7 +287,7 @@ function renderMapAndTable(cur) {
     const st = used ? `telt mee (${fmt(share * 100, 0)}%)` : esc(why);
     m.bindPopup(`<b>${name}</b><br>${SRC_LABEL[s.source]}${s.official ? " (officieel)" : ""} · ${fmt(s.dist_km)} km van de baan<br>
       ${fmt(s.latest.temp)} °C${s.latest.rh != null ? ` · RV ${Math.round(s.latest.rh)}%` : ""} om ${tfmt(s.latest.ts)}<br>
-      ${st}${Q.flags[s.key].bias != null ? ` · afwijking t.o.v. mediaan ${sfmt(Q.flags[s.key].bias)}°` : ""}<br>
+      ${st}${Q.flags[s.key].bias != null ? ` · afwijking t.o.v. buren ${sfmt(Q.flags[s.key].bias)}°` : ""}<br>
       <button onclick="togglePick('${key}')">${picked.has(s.key) ? "Uit grafiek" : "In grafiek"}</button>`);
     const dot = picked.has(s.key) && s._color ? `<span class="dot" style="background:${s._color}"></span>` : "";
     rows.push(`<tr class="${used ? "" : "stale"} ${bad ? "out" : ""}"><td>${dot}${name}</td><td>${SRC_LABEL[s.source]}</td>
@@ -325,7 +342,7 @@ async function load() {
     const hours = +$("#hours").value;
     D = await (STATIC ? loadStatic(hours) : loadServer(hours));
     D.dups = markDuplicates(D.stations);
-    Q = qualityControl();
+    Q = qualityControl(D.stations, D.series, D.dups, D.now);
     $("#place").textContent = D.center.name; $("#radius").textContent = D.radius_km;
     if (!map) initMap();
     render();
@@ -338,4 +355,4 @@ if (BROWSER) {
   document.querySelectorAll("#srcs input").forEach((i) => i.addEventListener("change", render));
   load();
   setInterval(load, REFRESH_MS);
-} else module.exports = { markDuplicates, nearestOfficial, distKm };
+} else module.exports = { markDuplicates, nearestOfficial, distKm, qualityControl };

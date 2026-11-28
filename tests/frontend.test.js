@@ -31,3 +31,54 @@ test("nearest official falls back to a stale one when nothing is fresh", () => {
   assert.strictEqual(nearestOfficial([soest, hobby], {}, NOW).key, soest.key);
   assert.strictEqual(nearestOfficial([hobby], {}, NOW), null);
 });
+
+// ---------------------------------------------------------------- quality control (buddy check)
+const { qualityControl } = require("../docs/app.js");
+const B0 = NOW - NOW % 600 - 39 * 600;
+const buckets = Array.from({ length: 40 }, (_, i) => B0 + i * 600);
+// a cluster of buddies within ~1 km of each other, cooling slowly with a little scatter
+const ramp = (i) => -3.5 + 0.025 * i;
+const cluster = Array.from({ length: 7 }, (_, j) =>
+  st(`wow:c${j}`, "wow", 52.03 + 0.002 * j, 5.35 + 0.002 * j, 1 + 0.1 * j, 0));
+const series = Object.fromEntries(cluster.map((s, j) =>
+  [s.key, buckets.map((b, i) => [b, ramp(i) + [0, 0.1, -0.1, 0.05, -0.05, 0.15, -0.15][j], 90])]));
+const add = (key, lat, lon, f) => {
+  const s = st(key, "sensorcommunity", lat, lon, 1, 0);
+  series[key] = buckets.map((b, i) => [b, f(i), 90]);
+  return s;
+};
+const warm = add("sc:warm", 52.031, 5.351, (i) => ramp(i) + 2.5);      // sun / wall: rejected
+const cold = add("sc:cold", 52.032, 5.352, (i) => ramp(i) - 2.5);      // real cold spot: kept
+const frozen = add("sc:vcold", 52.033, 5.353, (i) => ramp(i) - 4);     // way too cold: rejected
+const inverse = add("sc:inv", 52.034, 5.354, (i) => ramp(39 - i));     // moves the wrong way: indoor-ish
+const lonely = add("sc:lonely", 52.2, 5.6, (i) => 5 + 0.05 * i);                  // no buddies within 8 km
+const all = [...cluster, warm, cold, frozen, inverse, lonely];
+const q = qualityControl(all, series, {}, NOW);
+
+test("QC: warm deviation beyond +2 rejects the station", () => {
+  assert.match(q.flags["sc:warm"].bad, /vaak afwijkend/);
+  assert.ok(q.drop.has(`sc:warm|${buckets[0]}`));
+});
+
+test("QC: cold spot 2.5° below its buddies keeps counting", () => {
+  assert.strictEqual(q.flags["sc:cold"].bad, null);
+  assert.ok(![...q.drop].some((x) => x.startsWith("sc:cold|")));
+  assert.ok(Math.abs(q.flags["sc:cold"].bias + 2.5) < 0.2);
+});
+
+test("QC: more than 3 below its buddies is rejected", () => {
+  assert.match(q.flags["sc:vcold"].bad, /vaak afwijkend/);
+});
+
+test("QC: station that does not move with its buddies is rejected", () => {
+  assert.match(q.flags["sc:inv"].bad, /loopt niet mee/);
+});
+
+test("QC: isolated station is not tested and keeps counting", () => {
+  assert.strictEqual(q.flags["sc:lonely"].bad, null);
+  assert.ok(![...q.drop].some((x) => x.startsWith("sc:lonely|")));
+});
+
+test("QC: ordinary buddies are left alone", () => {
+  for (const s of cluster) assert.strictEqual(q.flags[s.key].bad, null, s.key);
+});

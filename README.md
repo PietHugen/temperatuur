@@ -89,10 +89,15 @@ en controleert de API (geen netwerk nodig).
 ## Kwaliteitscontrole en weging
 
 - Bij het ophalen: binnensensoren en onmogelijke waarden (< −35 of > 40 °C) gaan eruit.
-- Per 10 minuten: mediaan van alle stations tot 15 km; een meting verder dan max(1,5 °C; 3,5 × robuuste spreiding)
-  van de mediaan telt niet mee.
-- Per station afgekeurd bij: structurele afwijking > 1,5 °C t.o.v. de mediaan, > 30 % uitschieters, of 6 uur lang
-  dezelfde waarde (vastgelopen sensor).
+- Buurcontrole per 10 minuten (naar CrowdQC+ en MET Norway/TITAN): elke meting wordt vergeleken met de
+  mediaan van de buren binnen 3 km (minstens 5; anders de 5 dichtstbijzijnde binnen 8 km).
+  Robuuste z-score = afwijking / max(1 °C; robuuste spreiding van de buren). Afgekeurd bij z > +2 (te warm)
+  of z < −3 (te koud). Te koud mag meer, omdat bijna alle fouten van burgerstations te warm meten
+  (zon, muur, eigen opwarming), terwijl een koude plek in een heldere nacht meestal echt is.
+- Stations zonder 5 buren binnen 8 km worden niet getest en tellen gewoon mee.
+- Per station afgekeurd bij: > 20 % van de metingen afgekeurd, correlatie < 0,9 met de buren
+  (binnensensor), of 6 uur lang dezelfde waarde (vastgelopen sensor).
+- Officiële stations die zowel via WOW als via KNMI binnenkomen tellen één keer (de KNMI-versie).
 - Gemiddelde: alleen stations binnen de gekozen straal rond de ijsbaan (standaard 8 km), gewogen naar bron
   (KNMI 1,5 · WOW 1 · Sensor.Community 0,5) en naar afstand (1/afstand², binnen 1,5 km gelijk).
   De statuskolom toont per station of en hoe zwaar het meetelt.
@@ -100,7 +105,7 @@ en controleert de API (geen netwerk nodig).
 ## Kanttekeningen
 
 - Burgerstations zijn niet gekalibreerd en vaak slecht afgeschermd (muur, zon, dak). Overdag
-  meten ze vaak te warm; ‘s nachts meestal redelijk. Het mediaan-filter vangt de grootste uitschieters.
+  meten ze vaak te warm; ‘s nachts meestal redelijk. De buurcontrole vangt de grootste uitschieters.
 - Een ijsbaan in een open veld koelt ‘s nachts sterker af dan een station in de bebouwde kom.
   Voor de beste waarde: een eigen station op de baan zetten en aanmelden bij WOW-NL — dan
   verschijnt het hier automatisch.
