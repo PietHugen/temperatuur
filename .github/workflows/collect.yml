@@ -2,7 +2,7 @@ name: Temperatuur ophalen
 
 on:
   schedule:
-    - cron: "3-59/10 * * * *"   # elke 10 min, niet precies op het hele uur 
+    - cron: "3,13,23,33,43,53 * * * *"   # elke 10 min, niet precies op het hele uur
   workflow_dispatch: {}
 
 permissions:
